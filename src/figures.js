@@ -4,6 +4,7 @@ import {
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { creerEssaim } from './essaim.js';
 
 const PLACE = { x: 6.5, z: 4.5 };
 // Le cycle de marche avance à 1,72 m/s : 0,58 s de cycle par mètre parcouru, pieds posés au sol.
@@ -11,6 +12,7 @@ const FOULEE = 0.58;
 const VITESSE_MARCHE = 1.15;
 const VITESSE_MAX = 1.9;
 const ACCELERATION = 2.4;
+const PROFONDEUR_SUJET = 0.8;
 const VOIES = Array.from({ length: 22 }, (_, i) => {
   const a = i * 2.39996 + 0.3;
   return {
@@ -36,8 +38,11 @@ export function creerFigures() {
   const camera = new PerspectiveCamera(32, 1, 0.1, 60);
   const cote = { position: new Vector3(0, 1.25, 9), cible: new Vector3(0, 0.95, 0) };
   const dessus = { position: new Vector3(0, 9.5, 8.5), cible: new Vector3(0, 0.4, 0) };
+  const zenith = { position: new Vector3(0, 60, 3), cible: new Vector3(0, 0, 0) };
   const cible = new Vector3();
   const coin = new Vector3();
+  const rayon = new Vector3();
+  const essaim = creerEssaim(scene);
   const rendu = new WebGLRenderTarget(1, 1, { minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter, generateMipmaps: true });
   const marcheurs = [];
   let sujet = null;
@@ -79,26 +84,36 @@ export function creerFigures() {
     m.racine.rotation.y += Math.atan2(Math.sin(d), Math.cos(d)) * k;
   }
 
-  // Le sujet marche vers la position voulue par le défilement, à allure humaine.
-  function placerSujet(m, p, dt) {
-    const voulu = 2.6 - Math.max(0, p - 0.95) * 5;
+  // Point du plan horizontal (axe y) ou frontal (axe z) sous un point de l'écran.
+  function versPlan(px, py, axe, valeur) {
+    rayon.set((px / taille.l) * 2 - 1, 1 - (py / taille.h) * 2, 0.5).unproject(camera).sub(camera.position);
+    const k = (valeur - camera.position[axe]) / rayon[axe];
+    if (!(k > 0)) return null;
+    return { x: camera.position.x + rayon.x * k, z: camera.position.z + rayon.z * k };
+  }
+
+  // Le sujet marche à allure humaine jusque sous le curseur, puis se retourne vers nous.
+  function placerSujet(m, p, dt, souris) {
+    const repli = 2.6 - Math.max(0, p - 0.95) * 5;
     if (m.opacite < 0.01) {
-      m.x = voulu;
+      m.x = repli;
       m.vitesse = 0;
     }
-    if (Math.abs(voulu - m.x) > 4) m.x = voulu - Math.sign(voulu - m.x) * 4;
+    const sous = souris && versPlan(souris.x, souris.y, 'z', PROFONDEUR_SUJET);
+    const voulu = sous ? Math.max(-5.5, Math.min(5.5, sous.x)) : repli;
     const ecart = voulu - m.x;
     const desiree = m.arret > 0 ? 0 : Math.max(-VITESSE_MAX, Math.min(VITESSE_MAX, ecart * 2.2));
     const dv = desiree - m.vitesse;
     m.vitesse += Math.max(-ACCELERATION * dt, Math.min(ACCELERATION * dt, dv));
     if (Math.abs(ecart) < 0.004 && Math.abs(m.vitesse) < 0.05) m.vitesse = 0;
     m.x += m.vitesse * dt;
-    m.racine.position.set(m.x, 0, 0.8);
+    m.racine.position.set(m.x, 0, PROFONDEUR_SUJET);
     m.bord = 1;
     const allure = Math.abs(m.vitesse);
     if (allure > 0.05) m.cap = m.vitesse < 0 ? -Math.PI / 2 : Math.PI / 2;
-    const cap = m.arret > 0 ? Math.atan2(camera.position.x - m.x, camera.position.z - 0.8) : m.cap;
-    tourner(m, cap, Math.min(1, dt * (m.arret > 0 ? 5 : 7)));
+    const face = m.arret > 0 || (allure < 0.05 && Math.abs(ecart) < 0.25);
+    const cap = face ? Math.atan2(camera.position.x - m.x, camera.position.z - PROFONDEUR_SUJET) : m.cap;
+    tourner(m, cap, Math.min(1, dt * (face ? 4 : 7)));
     return allure;
   }
 
@@ -149,14 +164,25 @@ export function creerFigures() {
       camera.updateProjectionMatrix();
     },
 
-    mettreAJour(renderer, dt, p, { decalageX, decalageY, anime }) {
+    mettreAJour(renderer, dt, t, p, { decalageX, decalageY, anime, souris, base }) {
       const k = lisser(1.75, 2.25, p);
-      camera.position.lerpVectors(cote.position, dessus.position, k);
-      cible.lerpVectors(cote.cible, dessus.cible, k);
+      const recul = lisser(2.25, 3.7, p);
+      camera.position.lerpVectors(cote.position, dessus.position, k).lerp(zenith.position, recul);
+      cible.lerpVectors(cote.cible, dessus.cible, k).lerp(zenith.cible, recul);
       camera.lookAt(cible);
       camera.setViewOffset(taille.l, taille.h, -decalageX * taille.l, -decalageY * taille.h, taille.l, taille.h);
-      scene.fog.near = 8 + k * 2.5;
-      scene.fog.far = 14 + k * 6;
+      camera.updateMatrixWorld();
+      scene.fog.near = 8 + k * 2.5 + recul * 56;
+      scene.fog.far = 14 + k * 6 + recul * 76;
+
+      essaim.mettreAJour(anime ? dt : 0, t, {
+        camera,
+        opacite: lisser(2.2, 2.4, p) * (1 - lisser(4.05, 4.15, p)),
+        grouille: lisser(3.1, 3.5, p),
+        regroupement: lisser(3.55, 4.1, p),
+        curseur: souris && versPlan(souris.x, souris.y, 'y', 0),
+        cible: versPlan(base.x, base.y, 'y', 0) ?? { x: 0, z: 0 },
+      });
 
       const sortie = 1 - lisser(2.75, 3.05, p);
       const foule = lisser(1.75, 2.1, p) * sortie;
@@ -166,7 +192,7 @@ export function creerFigures() {
           m.arret = Math.max(0, m.arret - pas);
           if (m.arret === 0) m.refus.stop();
         }
-        const allure = m === sujet ? placerSujet(m, p, dt) : placerFoule(m, pas);
+        const allure = m === sujet ? placerSujet(m, p, dt, souris) : placerFoule(m, pas);
         // Le cycle avance de la distance réellement parcourue : pas de glissement des pieds.
         const cycle = m.marche.getClip().duration;
         m.marche.time = (m.marche.time + allure * FOULEE * dt) % cycle;

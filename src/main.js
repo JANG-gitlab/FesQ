@@ -9,17 +9,18 @@ import {
 } from 'three';
 import gsap from 'gsap';
 import { vertex, fragment } from './shader.js';
-import { CELLULE, CHAPITRES, composer, etatChapitre, interactifIndex, lisser } from './composition.js';
+import { CELLULE, CHAPITRES, composer, etatChapitre, interactifIndex, lisser, obscurite } from './composition.js';
 import { creerDefilement } from './defilement.js';
 import { creerFigures } from './figures.js';
-import { creerVirus } from './virus.js';
 import { creerArbre } from './organique.js';
+import { creerRequins } from './requins.js';
 import { son } from './son.js';
 
 const COURBURE = 0.36;
 const RAMPE = ' .:-=+*#%@';
 const CHIFFRES = '1742359608';
-const ETAPES = CHAPITRES.length + 0.5;
+const ETAPES = CHAPITRES.length + 1;
+const RETOUR = 0.6;
 const POUSSIERE = 0.02;
 const COLONNES_ATLAS = 16;
 const MARGE_ATLAS = 12;
@@ -56,9 +57,11 @@ texSource.magFilter = LinearFilter;
 const texHalo = lineaire(new CanvasTexture(halo));
 const texAffiche = lineaire(new CanvasTexture(affiche));
 const figures = creerFigures();
-const virus = creerVirus();
 const arbre = creerArbre();
-const defilement = creerDefilement(ETAPES, { reduit });
+const requins = creerRequins();
+// Le défilement ralentit sur l'arbre puis sur l'étoile et les requins, pour laisser le temps de lire et de regarder.
+const freinage = (p) => 1 - 0.55 * lisser(3.9, 4.1, p) - 0.2 * lisser(5.0, 5.2, p) + 0.35 * lisser(5.75, 5.95, p);
+const defilement = creerDefilement(ETAPES, { reduit, retour: RETOUR, freinage });
 
 const uniforms = {
   uSource: { value: texSource },
@@ -70,7 +73,7 @@ const uniforms = {
   uTexte1: { value: null },
   uAffiche: { value: texAffiche },
   uFigure: { value: figures.texture },
-  uVirus: { value: virus.texture },
+  uFaune: { value: requins.texture },
   uGlyphes: { value: GLYPHES.length },
   uRampe: { value: [...RAMPE].map((g) => INDEX_GLYPHE.get(g)) },
   uChiffres: { value: [...CHIFFRES].map((g) => INDEX_GLYPHE.get(g)) },
@@ -89,7 +92,11 @@ const uniforms = {
   uChamp: { value: 1 },
   uTorche: { value: 0 },
   uFigureForce: { value: 1 },
-  uVirusForce: { value: 0 },
+  uFauneForce: { value: 0 },
+  uTrainee: { value: 1 },
+  uEnvahi: { value: 0 },
+  uFront: { value: 0 },
+  uEau: { value: 0 },
   uGlitch: { value: 0 },
   uGlitchY: { value: 0.5 },
   uCharge: { value: 0 },
@@ -105,7 +112,6 @@ scene.add(new Mesh(
 ));
 
 const etat = { survolFigure: null, survolLien: 0, charge: 0, appui: false };
-const prise = { inclinaison: 0, lacet: 0, vi: 0, vl: 0, active: false, x: 0, y: 0, t: 0, survol: false };
 let grille = { C: -1, R: -1, donnees: null, texture: null };
 const logs = [];
 const eclairs = [];
@@ -114,7 +120,7 @@ let clePlaces = '';
 let prochainLog = 0;
 let prochainEclair = 0;
 let prochainDonnees = 0;
-let prochaineRumeur = 0;
+let prochainCrepitement = 0;
 let derniereEtape = 0;
 let precedentP = 0;
 
@@ -198,12 +204,9 @@ function compact() {
   return innerWidth < 700;
 }
 
-function decalageVisuel(c, p, glisser = true) {
+function decalageVisuel(c) {
   const cfg = CHAPITRES[c];
-  const v = compact() ? cfg.visuelCompact : cfg.visuel;
-  const e = etatChapitre(c, p);
-  const k = glisser ? e.glisse * 0.18 : 0;
-  return { x: v.x + cfg.axe[0] * k, y: v.y + cfg.axe[1] * k, e };
+  return compact() ? cfg.visuelCompact : cfg.visuel;
 }
 
 function etoileCourante(p) {
@@ -211,17 +214,32 @@ function etoileCourante(p) {
   const H = innerHeight;
   const m = Math.min(W, H);
   if (p < 1.5) return { x: W / 2, y: H / 2, r: m * 0.34 * (1 - lisser(0.75, 0.98, p)) };
-  const d = decalageVisuel(4, p);
-  return { x: W * (0.5 + d.x), y: H * (0.5 + d.y), r: m * 0.22 * lisser(5.02, 5.42, p) * d.e.presence * (1 + etat.charge * 0.15) };
+  const r = m * (0.2 + 0.14 * lisser(5.6, 6, p)) * lisser(5.1, 5.4, p);
+  return { x: W / 2, y: H / 2, r: r * (1 + etat.charge * 0.15) };
 }
 
-function genererEclair(etoile) {
+function genererEclair(etoile, vers = null) {
   const branches = [[0, -1], [1, 0], [0, 1], [-1, 0]];
-  const [dx, dy] = branches[Math.floor(Math.random() * 4)];
+  const alignement = ([bx, by]) => bx * (vers[0] - etoile.x) + by * (vers[1] - etoile.y);
+  const [dx, dy] = vers
+    ? branches.reduce((a, b) => (alignement(b) > alignement(a) ? b : a))
+    : branches[Math.floor(Math.random() * 4)];
   const points = [];
   let x = etoile.x + dx * etoile.r * (dx ? 0.82 : 1);
   let y = etoile.y + dy * etoile.r;
   points.push([x, y]);
+  if (vers) {
+    const [x0, y0] = [x, y];
+    const longueur = Math.hypot(vers[0] - x0, vers[1] - y0);
+    const nx = -(vers[1] - y0) / longueur;
+    const ny = (vers[0] - x0) / longueur;
+    for (let i = 1; i <= 10; i++) {
+      const k = i / 10;
+      const saut = i < 10 ? (Math.random() - 0.5) * longueur * 0.16 : 0;
+      points.push([x0 + (vers[0] - x0) * k + nx * saut, y0 + (vers[1] - y0) * k + ny * saut]);
+    }
+    return points;
+  }
   const pas = etoile.r * (0.12 + etat.charge * 0.08);
   for (let i = 0; i < 9; i++) {
     x += dx * pas + (dy ? 1 : 0.4) * (Math.random() - 0.5) * pas * 1.6;
@@ -231,7 +249,7 @@ function genererEclair(etoile) {
   return points;
 }
 
-function dessinerSource(panneaux, etoile, p, t) {
+function dessinerSource(panneaux, etoile, p, t, dt) {
   const W = innerWidth;
   const H = innerHeight;
   const ctx = source.getContext('2d');
@@ -248,15 +266,10 @@ function dessinerSource(panneaux, etoile, p, t) {
     ctx.globalCompositeOperation = 'source-over';
   }
 
-  const racines = etatChapitre(3, p);
-  if (racines.presence > 0) {
-    const d = decalageVisuel(3, p);
-    const l = compact() ? W * 0.94 : W * 0.52;
-    const h = compact() ? H * 0.5 : H * 0.96;
-    arbre.placer({ x: W * (0.5 + d.x) - l / 2, y: H * (0.5 + d.y) - h / 2, l, h });
-    ctx.globalAlpha = racines.presence;
-    arbre.dessiner(ctx, lisser(4.12, 4.78, p), etat.survolLien ? null : souris(), t);
-    ctx.globalAlpha = 1;
+  const croissance = lisser(4.05, 4.62, p);
+  if (croissance > 0 && p < 5) {
+    const bandeaux = [{ x: 0, y: 0, l: W, h: 70 }, { x: 0, y: H - 50, l: W, h: 50 }];
+    arbre.dessiner(ctx, { croissance, cadres: [...panneaux, ...bandeaux], souris: etat.survolLien ? null : souris(), dt, t });
   }
 
   ctx.strokeStyle = 'rgb(255,0,0)';
@@ -268,8 +281,10 @@ function dessinerSource(panneaux, etoile, p, t) {
     ctx.stroke();
   }
 
+  ctx.globalCompositeOperation = 'lighter';
   ctx.fillStyle = 'rgb(0,0,255)';
   for (const r of panneaux) ctx.fillRect(r.x, r.y, r.l, r.h);
+  ctx.globalCompositeOperation = 'source-over';
   texSource.needsUpdate = true;
 }
 
@@ -363,7 +378,8 @@ function redimensionner() {
   cleHalo = '';
   clePlaces = '';
   figures.redimensionner(C, R, W, H);
-  virus.redimensionner(C, R, W, H);
+  requins.redimensionner(C, R, W, H);
+  arbre.placer({ x: 0, y: 0, l: W, h: H });
   uniforms.uGrille.value.set(C, R);
   uniforms.uTaille.value.set(W, H);
   uniforms.uTrame.value = compact() ? 3 : 4;
@@ -389,19 +405,14 @@ function journaliser() {
 }
 
 function souris() {
-  return { x: uniforms.uSouris.value.x, y: uniforms.uSouris.value.y };
+  const { x, y } = uniforms.uSouris.value;
+  return x > -1e3 ? { x, y } : null;
 }
 
 function glitcher(duree) {
   if (reduit) return;
   uniforms.uGlitchY.value = Math.random();
   gsap.fromTo(uniforms.uGlitch, { value: 1 }, { value: 0, duration: duree, ease: 'steps(3)' });
-}
-
-function surVirus(x, y) {
-  if (etatChapitre(2, defilement.position).presence < 0.5) return false;
-  const c = virus.centre();
-  return Math.hypot(x - c.x, y - c.y) < virus.rayon();
 }
 
 function cible(x, y) {
@@ -429,22 +440,6 @@ addEventListener('pointermove', (e) => {
   uniforms.uTorche.value = e.pointerType === 'mouse' ? 0.9 : 0;
   const [x, y] = bomber(e.clientX / innerWidth, e.clientY / innerHeight);
   uniforms.uSouris.value.set(x * innerWidth, y * innerHeight);
-  if (prise.active) {
-    const t = performance.now() / 1000;
-    const dt = Math.max(0.008, t - prise.t);
-    const dx = e.clientX - prise.x;
-    const dy = e.clientY - prise.y;
-    prise.lacet += dx * 0.009;
-    prise.inclinaison += dy * 0.009;
-    prise.vl = (dx * 0.009) / dt;
-    prise.vi = (dy * 0.009) / dt;
-    prise.x = e.clientX;
-    prise.y = e.clientY;
-    prise.t = t;
-    return;
-  }
-  prise.survol = surVirus(x * innerWidth, y * innerHeight);
-  document.documentElement.classList.toggle('saisissable', prise.survol);
   const m = cible(x * innerWidth, y * innerHeight);
   if (m && m !== etat.survolFigure) son.survol();
   etat.survolFigure = m;
@@ -452,17 +447,8 @@ addEventListener('pointermove', (e) => {
 });
 document.documentElement.addEventListener('pointerleave', () => uniforms.uSouris.value.set(-1e4, -1e4));
 
-toile.addEventListener('pointerdown', (e) => {
+toile.addEventListener('pointerdown', () => {
   const p = defilement.position;
-  const [bx, by] = bomber(e.clientX / innerWidth, e.clientY / innerHeight);
-  if (surVirus(bx * innerWidth, by * innerHeight)) {
-    Object.assign(prise, { active: true, x: e.clientX, y: e.clientY, t: performance.now() / 1000, vi: 0, vl: 0 });
-    toile.setPointerCapture(e.pointerId);
-    defilement.bloquer(true);
-    document.documentElement.classList.add('saisi');
-    son.verrou();
-    return;
-  }
   if (etat.survolFigure && p < 2) {
     if (figures.regarder(etat.survolFigure)) {
       son.sonar();
@@ -474,22 +460,14 @@ toile.addEventListener('pointerdown', (e) => {
     etat.appui = true;
   }
 });
-function lacher() {
-  if (!prise.active) return;
-  prise.active = false;
-  // Un lâcher après une pause ne relance pas le virus.
-  if (performance.now() / 1000 - prise.t > 0.08) prise.vi = prise.vl = 0;
-  defilement.bloquer(false);
-  document.documentElement.classList.remove('saisi');
-}
-addEventListener('pointercancel', lacher);
 addEventListener('pointerup', () => {
-  lacher();
   if (!etat.appui) return;
   etat.appui = false;
   if (etat.charge > 0.3) {
+    const t = performance.now() / 1000;
     const etoile = etoileCourante(defilement.position);
-    for (let i = 0; i < 6; i++) eclairs.push({ points: genererEclair(etoile), fin: performance.now() / 1000 + 0.25 });
+    for (const vers of requins.foudroyer(t)) eclairs.push({ points: genererEclair(etoile, vers), fin: t + 0.3 });
+    for (let i = 0; i < 3; i++) eclairs.push({ points: genererEclair(etoile), fin: t + 0.25 });
     son.liberation(etat.charge);
     glitcher(0.35);
   }
@@ -521,7 +499,6 @@ renderer.setAnimationLoop((ms) => {
   const H = innerHeight;
 
   const p = defilement.mettreAJour(dt);
-  son.flux(defilement.vitesse);
   const etape = Math.floor(p);
   if (etape !== derniereEtape) {
     if (etape > 0 || derniereEtape > 0) son.impact();
@@ -536,7 +513,13 @@ renderer.setAnimationLoop((ms) => {
   uniforms.uBombe.value = 1 - lisser(0.3, 0.4, p);
   uniforms.uCreux.value = lisser(0.35, 0.5, p);
   uniforms.uAllumage.value = p < 1.5 ? lisser(0.56, 0.6, p) : 1;
-  uniforms.uChamp.value = 1 + (POUSSIERE - 1) * lisser(0.7, 0.92, p);
+  uniforms.uChamp.value = p < 1.5
+    ? 1 + (POUSSIERE - 1) * lisser(0.7, 0.92, p)
+    : POUSSIERE * (1 - obscurite(p)) + (1 - POUSSIERE) * lisser(5.6, 6, p);
+  uniforms.uTrainee.value = 1 - lisser(2.6, 3.0, p);
+  uniforms.uEnvahi.value = lisser(4.25, 4.5, p);
+  uniforms.uFront.value = p < 5 ? lisser(4.64, 4.96, p) : 0;
+  uniforms.uEau.value = lisser(5.1, 5.4, p) * (1 - lisser(5.6, 5.9, p));
   uniforms.uScintille.value = reduit ? 1 : 0.92 + 0.08 * Math.sin(t * 23) * Math.sin(t * 7.3 + 1);
   uniforms.uCharge.value = etat.charge;
 
@@ -558,37 +541,28 @@ renderer.setAnimationLoop((ms) => {
     son.donnees();
     prochainDonnees = t + 0.09;
   }
-  if (etatChapitre(3, p).presence > 0.5 && enMouvement && t > prochaineRumeur) {
-    son.rumeur(Math.min(1, Math.abs(defilement.vitesse) * 3));
-    prochaineRumeur = t + 0.2;
+  const front = uniforms.uFront.value;
+  if (front > 0.02 && front < 0.98 && t > prochainCrepitement) {
+    son.crepiter(Math.min(1, front * 3));
+    prochainCrepitement = t + 0.04 + Math.random() * 0.12;
   }
 
   const k = lisser(1.8, 2.2, p);
-  const d0 = decalageVisuel(0, p, false);
-  const d1 = decalageVisuel(1, p, false);
-  figures.mettreAJour(renderer, dt, p, { decalageX: d0.x + (d1.x - d0.x) * k, decalageY: d0.y + (d1.y - d0.y) * k, anime: !reduit });
-
-  if (!prise.active) {
-    prise.lacet += prise.vl * dt;
-    prise.inclinaison += prise.vi * dt;
-    const frein = Math.exp(-dt * 2.2);
-    prise.vl *= frein;
-    prise.vi *= frein;
-  }
-  const dv = decalageVisuel(2, p);
-  uniforms.uVirusForce.value = dv.e.presence;
-  virus.rendre(renderer, {
-    visible: dv.e.presence > 0.001,
-    angle: (p - 3) * 5.5,
-    echelle: (0.5 + 0.4 * lisser(3.0, 3.45, p)) * (1 + 0.35 * lisser(3.6, 4.0, p)),
-    decalageX: dv.x,
-    decalageY: dv.y,
-    inclinaison: prise.inclinaison,
-    lacet: prise.lacet,
+  const plein = 1 - lisser(2.5, 3.1, p);
+  const d0 = decalageVisuel(0);
+  const d1 = decalageVisuel(1);
+  figures.mettreAJour(renderer, dt, t, p, {
+    decalageX: (d0.x + (d1.x - d0.x) * k) * plein,
+    decalageY: (d0.y + (d1.y - d0.y) * k) * plein,
+    anime: !reduit,
+    souris: souris(),
+    base: arbre.base(),
   });
 
   const etoile = etoileCourante(p);
   const contact = etatChapitre(4, p);
+  uniforms.uFauneForce.value = contact.presence;
+  requins.mettreAJour(reduit ? 0 : dt, t, { presence: contact.presence, etoile, nombre: compact() ? 2 : 4 });
   if (!reduit && contact.presence > 0.8 && t > prochainEclair && etoile.r > 20) {
     eclairs.push({ points: genererEclair(etoile), fin: t + 0.14 + Math.random() * 0.1 });
     son.decharge();
@@ -608,13 +582,11 @@ renderer.setAnimationLoop((ms) => {
     survolLien: etat.survolLien,
     survolFigure: etat.survolFigure,
     cadres: p > 1.1 && p < 2.9 ? figures.cadres() : [],
-    reperes: virus.reperes(),
-    centreVirus: virus.centre(),
-    solArbre: arbre.sol(),
+    solArbre: arbre.base().y,
     compteurs: [null, `flagged: ${figures.suspects()}`, null, null, null],
   });
   texAffiche.needsUpdate = true;
-  dessinerSource(mise.panneaux, etoile, p, t);
+  dessinerSource(mise.panneaux, etoile, p, t, dt);
   dessinerHalo(etoile);
   remplirTexte(mise.ecritures);
   placerLiens(mise.liens);

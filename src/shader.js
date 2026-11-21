@@ -14,7 +14,7 @@ uniform sampler2D uAtlasGrand;
 uniform sampler2D uTexte1;
 uniform sampler2D uAffiche;
 uniform sampler2D uFigure;
-uniform sampler2D uVirus;
+uniform sampler2D uFaune;
 uniform float uGlyphes;
 uniform float uColonnesAtlas;
 uniform vec2 uMargeAtlas;
@@ -35,7 +35,11 @@ uniform float uTemps;
 uniform float uChamp;
 uniform float uTorche;
 uniform float uFigureForce;
-uniform float uVirusForce;
+uniform float uFauneForce;
+uniform float uTrainee;
+uniform float uEnvahi;
+uniform float uFront;
+uniform float uEau;
 uniform float uGlitch;
 uniform float uGlitchY;
 uniform float uCharge;
@@ -47,6 +51,7 @@ const vec3 ROUGE = vec3(0.769, 0.0, 0.102);
 const vec3 ROUGE_SOMBRE = vec3(0.165, 0.0, 0.024);
 const vec3 ROSE = vec3(1.0, 0.3, 0.4);
 const vec3 PALE = vec3(1.0, 0.82, 0.86);
+const vec3 FEU = vec3(1.0, 0.42, 0.16);
 
 float hash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -98,12 +103,44 @@ float glypheGrand(float indice, vec2 local, float niveau) {
   return textureLod(uAtlasGrand, vec2((place.x + local.x) / uColonnesAtlas, 1.0 - (place.y + local.y) / lignes), niveau).r;
 }
 
-// Présence floutée des formes (arbre, étoile, silhouettes, virus) via les mipmaps.
+// Présence floutée des formes (arbre, étoile, silhouettes, requins) via les mipmaps.
 float densite(vec2 f, float niveau) {
   vec4 s = textureLod(uSource, f, niveau);
   float fig = min(1.0, textureLod(uFigure, f, niveau + 1.6).a * 1.6) * uFigureForce;
-  float vir = textureLod(uVirus, f, niveau).a * uVirusForce;
-  return max(max(s.r, s.g * 0.8), max(fig, vir));
+  float faune = textureLod(uFaune, f, 0.0).r * uFauneForce;
+  return max(max(s.r, s.g * 0.8), max(fig, faune));
+}
+
+// Le feu se propage en vague depuis ce qui est le plus dense en bois (l'arbre, le lierre sur le texte),
+// puis gagne le reste de l'écran. Positif une fois la cellule atteinte, croissant à mesure qu'elle se consume.
+float avancee(vec2 pc) {
+  vec2 s = pc / uTaille;
+  vec2 f = vec2(s.x, 1.0 - s.y);
+  float bois = clamp(textureLod(uSource, f, 2.0).r * 1.4, 0.0, 1.0) * 0.5
+    + clamp(textureLod(uSource, f, 4.0).r * 2.5, 0.0, 1.0) * 0.3
+    + clamp(textureLod(uSource, f, 6.0).r * 4.0, 0.0, 1.0) * 0.2;
+  float lisiere = (bruitValeur(pc * 0.012 + uTemps * 0.4) - 0.5) * 0.3;
+  return bois + lisiere - (1.05 - uFront * 1.45);
+}
+
+// Langues de feu : une cellule s'allume au-dessus des cellules qui brûlent.
+float flammes(vec2 pc) {
+  float f = 0.0;
+  for (int k = 0; k < 5; k++) {
+    float fk = float(k);
+    vec2 o = vec2((bruitValeur(vec2(pc.x * 0.04, uTemps * 3.0 - fk)) - 0.5) * 10.0 * fk, fk * 13.0);
+    float a = avancee(pc + o);
+    f += smoothstep(0.0, 0.08, a) * (1.0 - smoothstep(0.3, 0.55, a)) * (1.0 - fk / 5.0);
+  }
+  float langue = bruitValeur(vec2(pc.x * 0.06, pc.y * 0.03 + uTemps * 4.0));
+  return clamp(f * 0.45 * (0.35 + 0.9 * langue), 0.0, 1.0);
+}
+
+// Reflets mouvants de la surface, vus depuis le fond de l'eau.
+float caustique(vec2 pc) {
+  vec2 a = pc * 0.011;
+  float v = sin(a.x * 1.7 + sin(a.y * 1.3 + uTemps * 0.7) * 1.8) + sin(a.y * 1.9 + sin(a.x * 1.1 - uTemps * 0.6) * 2.0);
+  return smoothstep(1.2, 1.9, abs(v));
 }
 
 float lueur(vec2 uv) {
@@ -163,23 +200,32 @@ void main() {
   }
   float torche = uTorche * smoothstep(0.3, 0.38, meta);
   float lisere = uTorche * exp(-pow((meta - 0.34) / 0.03, 2.0));
-  float champ = step(h2, max(uChamp, torche)) * (0.5 + (h - 0.5) * 0.5 + (hash(cellule + floor(uTemps * 2.0 + h * 9.0)) - 0.5) * 0.12);
+  float champ = step(h2, max(max(uChamp, torche), uEau * caustique(pc) * 0.35)) * (0.5 + (h - 0.5) * 0.5 + (hash(cellule + floor(uTemps * 2.0 + h * 9.0)) - 0.5) * 0.12);
 
+  float ronge = uEnvahi * step(0.3, formes);
+  float feu = 0.0;
+  float consume = 0.0;
+  if (uFront > 0.0) {
+    feu = flammes(pc);
+    consume = smoothstep(0.35, 0.6, avancee(pc));
+  }
   float lum = max(formes, champ);
   lum *= 1.0 - uCreux * 0.8 * etoile;
   lum = mix(lum, 1.0, uAllumage * etoile);
   lum += lisere * 0.55;
-  if (panneau) lum = 0.0;
+  if (panneau) lum = formes * ronge;
+  lum = max(lum * (1.0 - consume), feu);
+  float recouvre = max(max(ronge, consume), smoothstep(0.15, 0.4, feu));
   float survol = uTorche > 0.0 ? smoothstep(0.5, 0.75, meta) : smoothstep(80.0, 0.0, dist);
   lum += survol * 0.25 * step(0.05, lum);
 
-  vec4 virus = textureLod(uVirus, echantillon, 0.0);
-  bool estVirus = !panneau && virus.a * uVirusForce > 0.3 + 0.4 * h2;
-  float lumVirus = clamp(virus.b / max(virus.a, 0.01), 0.0, 1.0);
+  vec4 faune = textureLod(uFaune, echantillon, 0.0);
+  bool estRequin = !panneau && faune.r * uFauneForce > 0.12 + 0.25 * h2;
+  float lumRequin = clamp(faune.b / max(faune.r, 0.01), 0.0, 1.0);
 
   vec2 grille1 = ceil(uTaille / uCellule);
   vec4 texte = texelFetch(uTexte1, ivec2(clamp(cellule, vec2(0.0), grille1 - 1.0)), 0);
-  bool ecrit = texte.r > 0.0;
+  bool ecrit = texte.r > 0.0 && recouvre < 0.5;
 
   float masque;
   float intensite;
@@ -187,18 +233,20 @@ void main() {
   if (ecrit) {
     masque = glyphe(floor(texte.r * 255.0 + 0.5) - 1.0, local);
     intensite = texte.g + survol * 0.3;
-  } else if (estVirus) {
-    float l = clamp(0.12 + lumVirus * 0.9, 0.0, 0.999);
+  } else if (estRequin) {
+    float l = clamp(0.12 + lumRequin * 0.9, 0.0, 0.999);
     masque = glyphe(uRampe[int(l * 10.0)], local);
-    intensite = 0.6 + 0.7 * lumVirus;
-    teinte = mix(ROUGE, PALE, lumVirus * lumVirus);
+    intensite = 0.6 + 0.7 * lumRequin;
+    teinte = mix(ROUGE, PALE, lumRequin * lumRequin);
   } else {
-    masque = glyphe(uRampe[int(clamp(lum, 0.0, 0.999) * 10.0)], local);
-    intensite = mix(0.35 + 0.6 * lum, 1.0, uAllumage * etoile);
+    float vacille = feu > 0.05 ? (hash(cellule + floor(uTemps * 16.0)) - 0.5) * 0.25 : 0.0;
+    masque = glyphe(uRampe[int(clamp(lum + vacille, 0.0, 0.999) * 10.0)], local);
+    intensite = mix(0.35 + 0.6 * lum, 1.0, max(uAllumage * etoile, feu));
     teinte = mix(ROUGE, ROSE, max(uAllumage * etoile, step(0.9, formes) * 0.5));
+    teinte = mix(teinte, mix(FEU, PALE, smoothstep(0.8, 1.0, feu)), smoothstep(0.05, 0.35, feu));
   }
 
-  float allume = (ecrit || estVirus) ? 0.0 : uAllumage * etoile;
+  float allume = (ecrit || estRequin) ? 0.0 : uAllumage * etoile;
   vec3 crt = ROUGE_SOMBRE * 0.35 + teinte * masque * intensite * (1.0 + allume * (uScintille + uCharge));
   crt += ROUGE * 0.05 * clamp(lum, 0.0, 1.0);
 
@@ -206,7 +254,7 @@ void main() {
   vec2 micro = floor(p / vec2(3.0, 5.0));
   vec2 localMicro = fract(p / vec2(3.0, 5.0));
   float hm = hash(micro);
-  bool silhouette = !panneau && !ecrit && figure.a * uFigureForce > 0.2 + 0.55 * hm;
+  bool silhouette = !panneau && !ecrit && recouvre < 0.5 && figure.a * uFigureForce > 0.2 + 0.55 * hm;
   if (silhouette) {
     float lumFigure = pow(clamp(figure.r / max(figure.a, 0.01), 0.0, 1.0), 0.7);
     bool suspect = figure.r - figure.g > 0.25 * figure.a;
@@ -216,7 +264,7 @@ void main() {
     float clignote = suspect ? 0.55 + 0.45 * step(0.5, fract(uTemps * 1.6)) : 1.0;
     crt = couleur * (0.35 + 0.9 * g) * (0.6 + 0.5 * lumFigure) * clignote;
   }
-  crt += mix(ROUGE, ROSE, 0.5) * (lueur(uvq) * 0.35 + trainee(uvq) * 0.25) * uFigureForce * (silhouette ? 0.3 : 1.0);
+  crt += mix(ROUGE, ROSE, 0.5) * (lueur(uvq) * 0.35 + trainee(uvq) * 0.25 * uTrainee) * uFigureForce * (silhouette ? 0.3 : 1.0);
 
   float halo = texture(uHalo, uvq).g;
   crt += mix(ROUGE, ROSE, 0.6) * halo * uAllumage * (uScintille + uCharge * 1.5) * 0.85;
@@ -226,8 +274,9 @@ void main() {
   float trame = texture(uAffiche, vec2((point.x + 0.5) * uTrame / uTaille.x, 1.0 - (point.y + 0.5) * uTrame / uTaille.y)).r;
   float rayon = uTrame * 0.6 * sqrt(trame);
   float pastille = 1.0 - smoothstep(rayon - 0.5, rayon + 0.5, length(fract(p / uTrame) - 0.5) * uTrame);
-  crt = mix(crt, ROSE * 1.15, pastille * step(0.02, trame));
-  crt += mix(ROUGE, ROSE, 0.8) * affiche.g * 1.15;
+  float visibleTexte = 1.0 - recouvre;
+  crt = mix(crt, ROSE * 1.15, pastille * step(0.02, trame) * visibleTexte);
+  crt += mix(ROUGE, ROSE, 0.8) * affiche.g * 1.15 * visibleTexte;
 
   float bord = exp(-abs(q.y - front) * 140.0) * step(0.001, uBalayage) * step(uBalayage, 0.999);
   crt += ROSE * bord * 0.5;

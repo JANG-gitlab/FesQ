@@ -7,7 +7,7 @@ export const CHAPITRES = [
   { id: 'leaks', icone: 'foule', axe: [1, 0], texte: { x: 0.57, y: 0.13, l: 0.38 }, compact: { y: 0.56 }, visuel: { x: -0.2, y: 0 }, visuelCompact: { x: 0, y: -0.2 }, cadre: 'NORTH SQUARE · LIVE FEED' },
   { id: 'virus', icone: 'insecte', axe: [-1, 0], texte: { x: 0.58, y: 0.48, l: 0.37 }, compact: { y: 0.1 }, visuel: { x: -0.21, y: 0 }, visuelCompact: { x: 0, y: 0.2 }, cadre: 'SPECIMEN Ω-7 · ×120,000' },
   { id: 'roots', icone: 'arbre', axe: [0, -1], texte: { x: 0.06, y: 0.12, l: 0.38 }, compact: { y: 0.56 }, visuel: { x: 0.22, y: 0 }, visuelCompact: { x: 0, y: -0.2 }, cadre: 'CROSS-SECTION · GROUND / SUBSOIL' },
-  { id: 'help', icone: 'courrier', axe: [1, 0], texte: { x: 0.06, y: 0.28, l: 0.46 }, compact: { y: 0.1 }, visuel: { x: 0.24, y: 0 }, visuelCompact: { x: 0, y: 0.2 }, cadre: 'ENCRYPTED CHANNEL · OPEN' },
+  { id: 'help', icone: 'courrier', axe: [1, 0], texte: { x: 0.05, y: 0.28, l: 0.3 }, compact: { y: 0.08 }, visuel: { x: 0, y: 0 }, visuelCompact: { x: 0, y: 0.2 }, cadre: 'DEPTH 40 M · LOOKING UP' },
 ];
 
 const ICONES_SERVICES = ['cle', 'cadenas', 'oeil', 'bouclier'];
@@ -24,6 +24,11 @@ export function interactifIndex(el) {
 export function lisser(a, b, x) {
   const k = Math.min(Math.max((x - a) / (b - a), 0), 1);
   return k * k * (3 - 2 * k);
+}
+
+// Noir complet quand l'arbre a fini de brûler, avant le retour de l'étoile.
+export function obscurite(p) {
+  return lisser(4.86, 4.98, p) * (1 - lisser(5.06, 5.28, p));
 }
 
 function alea(n) {
@@ -116,7 +121,8 @@ export function composer(ctx) {
     }
   }
 
-  const site = lisser(0.85, 1.0, p);
+  // Fondu de sortie avant la boucle : l'image retombe sur celle de l'ouverture.
+  const site = lisser(0.85, 1.0, p) * (1 - obscurite(p)) * (1 - lisser(5.8, 6, p));
   if (site <= 0) return { ecritures, panneaux, liens };
   g.globalAlpha = site;
 
@@ -363,43 +369,6 @@ function visuels(ctx, { g, cfg, c, e, W, H, compact, mono, V, ecrire }) {
   const l = compact ? W * 0.84 : W * 0.4;
   const h = compact ? H * 0.38 : H * 0.72;
   cadreTechnique(g, V, mono, cx - l / 2, cy - h / 2, l, h, cfg.cadre);
-
-  if (c === 2) {
-    const centre = ctx.centreVirus;
-    g.strokeStyle = V(0.35);
-    g.lineWidth = 1;
-    for (const r of [0.3, 0.42]) {
-      g.beginPath();
-      g.arc(centre.x, centre.y, Math.min(l, h) * r, 0, Math.PI * 2);
-      g.stroke();
-    }
-    g.fillStyle = V(0.3);
-    g.fillRect(centre.x - l / 2, centre.y, l, 1);
-    g.fillRect(centre.x, centre.y - h / 2, 1, h);
-    const apparition = lisser(-0.25, 0.05, e.d);
-    ctx.reperes.forEach((r, i) => {
-      const k = Math.min(1, Math.max(0, apparition * 3 - i));
-      if (k <= 0 || !r.face) return;
-      const droite = r.x > centre.x;
-      const xl = droite ? centre.x + Math.min(l, h) * 0.46 : centre.x - Math.min(l, h) * 0.46;
-      const yl = r.y - 30;
-      g.strokeStyle = V(0.9 * k);
-      g.beginPath();
-      g.moveTo(r.x, r.y);
-      g.lineTo(r.x + (xl - r.x) * 0.5, yl);
-      g.lineTo(xl, yl);
-      g.stroke();
-      g.fillStyle = V(k);
-      g.fillRect(r.x - 3, r.y - 3, 6, 6);
-      g.font = mono(12, 700);
-      const lt = g.measureText(r.nom).width;
-      g.fillText(r.nom, droite ? xl + 6 : xl - 6 - lt, yl - 8);
-      g.font = mono(10);
-      g.fillStyle = V(0.6 * k);
-      const ln = g.measureText(r.note).width;
-      g.fillText(r.note, droite ? xl + 6 : xl - 6 - ln, yl + 7);
-    });
-  }
 
   if (c === 3) {
     const sol = ctx.solArbre;

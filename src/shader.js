@@ -59,6 +59,29 @@ vec2 bomber(vec2 p) {
   return 0.5 + c * (1.0 + uCourbure * dot(c, c));
 }
 
+float bruitValeur(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// Tache d'amibe : quatre lobes qui tournent autour du curseur et fusionnent,
+// sur un espace déformé par du bruit.
+float amibe(vec2 d, float t) {
+  vec2 deforme = vec2(bruitValeur(d * 0.012 + vec2(t * 0.35, 3.1)), bruitValeur(d * 0.012 + vec2(7.7, -t * 0.3))) - 0.5;
+  d += deforme * 90.0;
+  float champ = exp(-dot(d, d) / 3600.0);
+  for (int k = 0; k < 4; k++) {
+    float fk = float(k);
+    float a = t * (0.45 + fk * 0.13) + fk * 1.7;
+    float r = 34.0 + 22.0 * sin(t * 0.7 + fk * 2.3);
+    vec2 o = d - vec2(cos(a), sin(a * 1.3)) * r;
+    champ += exp(-dot(o, o) / (1500.0 + 900.0 * sin(t * 0.9 + fk))) * 0.75;
+  }
+  return champ;
+}
+
 float boiteArrondie(vec2 p, vec2 b, float r) {
   vec2 q = abs(p) - b + r;
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
@@ -132,10 +155,10 @@ void main() {
   float dist = length(pc - uSouris);
   float meta = 0.0;
   if (uTorche > 0.0 && dist < 420.0) {
-    float curseur = exp(-dist * dist / 9800.0);
+    float curseur = amibe(pc - uSouris, uTemps) * 0.55;
     float proche = exp(-dist * dist / 64800.0);
     float formesFloues = densite(echantillon, 2.0) * 0.55 + densite(echantillon, 3.5) * 0.75;
-    float ondule = sin(pc.x * 0.031 + uTemps * 1.4) * sin(pc.y * 0.027 - uTemps * 1.1) * 0.05;
+    float ondule = (bruitValeur(pc * 0.025 + uTemps * 0.6) - 0.5) * 0.12;
     meta = curseur + formesFloues * proche * 1.1 + ondule * step(0.05, curseur + proche * formesFloues);
   }
   float torche = uTorche * smoothstep(0.3, 0.38, meta);
